@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>ZH Insights</title>
+<!--
+  ZH Insights (Nov. 30, 2026): the read-only desk for viewers (Michael Favish, ZH's webmaster, first). This page holds no
+  data and no desk code. It signs in with GitHub (the same ZH Desk app as the desk; the loader at / finishes the sign-in
+  and comes back here), then asks the desk's sign-in helper for the viewer page (tools/viewer-routes.js, /viewer/page:
+  page/insights.html in the private desk repo, built by page/v2/build.js) and runs it. The helper answers only viewers named
+  in config/admins.json ("viewers") and the editors, and everything the page reads afterwards comes through the helper's
+  read-only door. A viewer is never given the desk repo.
+-->
+<script id="desk-signin" type="application/json">{"clientId": "Iv23li3HIxBazcHkRTlw", "worker": "https://zh-desk-signin.zeropointnowagain.workers.dev/", "redirect": "https://zh-desk.github.io/"}</script>
+<style>
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f4f3ef; color: #16191d; font: 15px/1.5 "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif; }
+.gate { width: min(420px, calc(100vw - 32px)); background: #fff; border: 1px solid #e2e0d9; border-radius: 12px; padding: 28px; }
+h1 { margin: 0 0 4px; font-size: 22px; } .sub { margin: 0 0 18px; color: #5a6168; }
+button { font: inherit; cursor: pointer; border-radius: 6px; padding: 10px 16px; min-height: 44px; border: 1px solid #2456a8; background: #2456a8; color: #fff; font-weight: 600; width: 100%; }
+button.quiet { background: #fff; color: #2456a8; margin-top: 10px; }
+.msg { margin: 0 0 16px; } .err { color: #9c2820; }
+</style>
+</head>
+<body>
+<div class="gate" id="gate">
+  <h1>ZH Insights</h1>
+  <p class="sub">ZeroHedge's numbers, scans and tools.</p>
+  <p class="msg" id="msg" hidden></p>
+  <button type="button" id="gh-go">Sign in with GitHub</button>
+  <button type="button" class="quiet" id="again" hidden>Try again</button>
+  <button type="button" class="quiet" id="out" hidden>Sign out</button>
+</div>
+<script>
+(function () {
+  'use strict';
+  var CFG = {};
+  try { CFG = JSON.parse(document.getElementById('desk-signin').textContent) || {}; } catch (e) { CFG = {}; }
+  var WORKER = String(CFG.worker || '').replace(/\/?$/, '/'), REDIRECT = CFG.redirect || (location.origin + '/');
+  function $(id) { return document.getElementById(id); }
+  function keep(area, k, val) {
+    try { var s = window[area]; if (val === undefined) { return s.getItem('desk.' + k); } if (val === null) { s.removeItem('desk.' + k); } else { s.setItem('desk.' + k, val); } } catch (e) { return null; }
+    return null;
+  }
+  function store(k, v) { return keep('localStorage', k, v); }
+  function sess(k, v) { return keep('sessionStorage', k, v); }
+  store('signin', JSON.stringify({ worker: CFG.worker, clientId: CFG.clientId }));   // the page renews sign-ins through it
+  function say(text, bad, opts) {
+    opts = opts || {};
+    $('msg').textContent = text; $('msg').className = 'msg' + (bad ? ' err' : ''); $('msg').hidden = !text;
+    $('gh-go').hidden = !opts.signin; $('again').hidden = !opts.again; $('out').hidden = !opts.out;
+  }
+  function b64url(bytes) { var s = ''; for (var i = 0; i < bytes.length; i++) { s += String.fromCharCode(bytes[i]); } return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function random() { var a = new Uint8Array(32); crypto.getRandomValues(a); return b64url(a); }
+  function startGitHub() {
+    var state = random(), verifier = random();
+    sess('state', state); sess('verifier', verifier); sess('v', null); sess('after', '/insights/');
+    $('gh-go').disabled = true;
+    crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)).then(function (h) {
+      var p = new URLSearchParams({ client_id: CFG.clientId, redirect_uri: REDIRECT, state: state, code_challenge: b64url(new Uint8Array(h)), code_challenge_method: 'S256' });
+      location.assign('https://github.com/login/oauth/authorize?' + p.toString());
+    }).catch(function (e) { $('gh-go').disabled = false; say('Couldn\'t start the GitHub sign-in: ' + e.message, true, { signin: true }); });
+  }
+  function signOut(why) { ['token', 'refresh', 'expires', 'auth'].forEach(function (k) { store(k, null); }); say(why || 'Signed out.', false, { signin: true }); }
+  // a renewal, one tab at a time (the same lock as the desk, the author desk and the contributor dashboard: desk.renewing)
+  function renew() {
+    var rt = store('refresh'), tok = store('token'), me = Math.random().toString(36).slice(2);
+    if (!rt) { return Promise.reject(new Error('signed out')); }
+    var newer = function () { var t = store('token'); return t && (t !== tok || (store('refresh') || '') !== rt) ? t : null; };
+    var held = function () { var l = null; try { l = JSON.parse(store('renewing') || 'null'); } catch (e) { /* none */ } return !!l && l.id !== me && Date.now() - l.at < 20000; };
+    var step = function (tries) {
+      var t = newer(); if (t) { return Promise.resolve(t); }
+      if (held() && tries < 40) { return new Promise(function (ok) { setTimeout(ok, 500); }).then(function () { return step(tries + 1); }); }
+      store('renewing', JSON.stringify({ id: me, at: Date.now() }));
+      return fetch(WORKER, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: rt }) }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (k) {
+          store('renewing', null);
+          if (!r.ok || !k.access_token) { var t2 = newer(); if (t2) { return t2; } throw new Error(k.error_description || k.error || 'signed out'); }
+          store('token', k.access_token); store('refresh', k.refresh_token || null); store('expires', k.expires_in ? String(Date.now() + k.expires_in * 1000) : null); store('auth', 'github');
+          return k.access_token;
+        });
+      }, function (e) { store('renewing', null); throw e; });
+    };
+    return step(0);
+  }
+  function getPage(token, renewed) {
+    return fetch(WORKER + 'viewer/page', { headers: { Authorization: 'Bearer ' + token }, cache: 'no-store' }).then(function (r) {
+      if (r.status === 401 && !renewed) { return renew().then(function (t) { return getPage(t, true); }); }
+      if (r.ok) { return r.text(); }
+      return r.json().catch(function () { return {}; }).then(function (b) { var e = new Error(b.message || ('the helper said ' + r.status)); e.status = r.status; e.login = b.login; throw e; });
+    });
+  }
+  function open() {
+    var token = store('token');
+    if (!token) { say('', false, { signin: true }); return; }
+    say('Opening ZH Insights…', false, {});
+    getPage(token).then(function (html) {
+      window.ZH_VIEWER_WORKER = WORKER;
+      document.open(); document.write(html); document.close();
+    }).catch(function (e) {
+      if (e.status === 403) { say((e.login ? 'The GitHub account ' + e.login + ' ' : 'This GitHub account ') + 'doesn\'t have ZH Insights. Ask Dan to add it, or sign in with another account.', true, { out: true }); return; }
+      if (e.status === 401 || /signed out/.test(e.message)) { signOut('Your sign-in ran out. Sign in again.'); return; }
+      say('Couldn\'t open ZH Insights (' + e.message + ').', true, { again: true });
+    });
+  }
+  $('gh-go').addEventListener('click', startGitHub);
+  $('again').addEventListener('click', open);
+  $('out').addEventListener('click', function () { signOut('Signed out. Sign in with the GitHub account Dan added.'); });
+  var left = sess('msg'); if (left) { sess('msg', null); }
+  if (left && !store('token')) { say(left, false, { signin: true }); } else { open(); }
+})();
+</script>
+</body>
+</html>
